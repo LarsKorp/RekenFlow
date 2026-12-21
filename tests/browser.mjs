@@ -1,391 +1,185 @@
+// Optional developer test. All games are played in a temporary browser profile.
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve, extname, sep } from 'node:path';
+import { readFile, mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { once } from 'node:events';
-import { setTimeout as pause } from 'node:timers/promises';
 
-const root = fileURLToPath(new URL('../', import.meta.url)),
-  base = '/RekenFlow/';
-const browser = [
-  process.env.CHROME_PATH,
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/usr/bin/chromium',
-  '/usr/bin/google-chrome',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-]
-  .filter(Boolean)
-  .find(existsSync);
-assert.ok(browser, 'Set CHROME_PATH to an installed Chromium browser');
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.webmanifest': 'application/manifest+json',
-  '.png': 'image/png',
-};
-let testRelease = false;
-const server = createServer(async (req, res) => {
+const { chromium, webkit } = createRequire(import.meta.url)('playwright');
+const root = new URL('../',import.meta.url);
+const shots = new URL('./screenshots/',import.meta.url);
+await mkdir(shots,{recursive:true});
+const types = { js:'text/javascript',css:'text/css',html:'text/html',png:'image/png',svg:'image/svg+xml',webmanifest:'application/manifest+json' };
+let release = 1;
+let originAvailable = true;
+const server = createServer(async (req,res) => {
+  if (!originAvailable) { req.socket.destroy(); return; }
+  const path = new URL(req.url,'http://localhost').pathname.replace(/^\/(?:RekenFlow\/)?/,'') || 'index.html';
+  if (!/^(index\.html|sw\.js|manifest\.webmanifest|js\/[a-z-]+\.js|css\/app\.css|assets\/icons\/[\w-]+\.(png|svg))$/.test(path)) {
+    res.writeHead(404).end(); return;
+  }
   try {
-    const url = new URL(req.url, 'http://localhost');
-    if (url.pathname === '/observer') {
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<!doctype html><title>Test</title>');
-      return;
-    }
-    if (!url.pathname.startsWith(base)) throw Error();
-    const path = resolve(root, decodeURIComponent(url.pathname.slice(base.length)) || 'index.html');
-    if (!path.startsWith(resolve(root) + sep)) throw Error();
-    const data = await readFile(path);
-    res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'text/plain' });
-    if (testRelease && url.pathname === base + 'service-worker.js') {
-      res.end(
-        data.toString().replace('const version = prefix +', "const version = prefix + 'release-test-' +"),
-      );
-    } else res.end(data);
-  } catch {
-    res.writeHead(404);
-    res.end();
-  }
+    let data = await readFile(new URL(path,root));
+    if (path === 'sw.js' && release === 2) data = data.toString().replace("prefix + 'v1'", "prefix + 'test-update'");
+    res.writeHead(200,{'Content-Type':types[path.split('.').pop()],'Cache-Control':'no-store'}).end(data);
+  } catch { res.writeHead(404).end(); }
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const url = 'http://127.0.0.1:' + server.address().port + base;
-const profile = await mkdtemp(join(tmpdir(), 'rekenflow-test-'));
-const child = spawn(
-  browser,
-  [
-    '--headless=new',
-    '--disable-gpu',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-extensions',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + profile,
-    'about:blank',
-  ],
-  { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-);
-let socket;
-const failures = [];
-let log = '';
-child.stderr.on('data', (d) => {
-  log = (log + d).slice(-5000);
-});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const origin = 'http://127.0.0.1:' + server.address().port;
+let browser;
 try {
-  let port;
-  for (let i = 0; i < 150; i++) {
-    if (child.exitCode !== null) throw Error('Browser exited: ' + log);
-    try {
-      port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
-      break;
-    } catch {
-      await pause(100);
+  const engine = process.env.REKENFLOW_BROWSER || 'chromium';
+  browser = await (engine === 'webkit' ? webkit : chromium).launch(
+    engine !== 'webkit' && process.env.REKENFLOW_CHANNEL ? {channel:process.env.REKENFLOW_CHANNEL} : {});
+  const ctx = await browser.newContext({ viewport:{width:390,height:844},deviceScaleFactor:1,
+    isMobile:true,hasTouch:true,colorScheme:'dark', reducedMotion:'reduce' });
+  let p = await ctx.newPage();
+  const errors = [];
+  ctx.on('page',page=>page.on('pageerror',err=>errors.push(err.message)));
+  p.on('pageerror',err=>errors.push(err.message));
+  const url = origin + '/RekenFlow/';
+  const snap = async name => {
+    if (await p.locator('#sheet').isVisible()) await p.locator('#sheet-title').click();
+    await p.screenshot({path:fileURLToPath(new URL(name + '.png',shots))});
+  };
+  const click = id => p.locator('#' + id).click();
+  const text = id => p.locator('#' + id).innerText();
+  const until = (fn,arg) => p.waitForFunction(fn,arg,{timeout:10000});
+  const home = () => p.locator('#sheet').waitFor({state:'hidden'});
+  const end = async () => { await p.keyboard.press('Escape'); await click('accept-confirm'); await p.waitForSelector('#again'); };
+  const answer = async () => {
+    await p.waitForSelector('#expression:not(:empty)');
+    const [left,op,right] = (await text('expression')).split(' ');
+    const a = +left,b = +right;
+    const value = ({'+':a+b,'−':a-b,'×':a*b,'÷':a/b})[op];
+    assert(Number.isSafeInteger(value));
+    await p.keyboard.type(String(value));
+  };
+  await p.goto(url);
+  // The Windows WebKit port applies host display scaling to the emulated window.
+  // Calibrate to CSS pixels so each test actually exercises the requested size.
+  const scale = 390 / await p.evaluate(()=>innerWidth);
+  const resize = (width,height) => p.setViewportSize({width:Math.round(width*scale),height:Math.round(height*scale)});
+  await resize(390,844);
+  await until(()=>!document.getElementById('start').disabled);
+  assert(await p.locator('#practice').isDisabled());
+  assert.match(await text('history-list'),/No games yet/);
+  await until(()=>Boolean(navigator.serviceWorker.controller));
+  await click('settings-button');
+  await snap('settings');
+  await p.locator('[name=recent]').fill('0'); assert.match(await text('settings-error'),/positive/);
+  await p.locator('[name=recent]').fill('100');
+  await p.locator('[name=duration]').selectOption('15');
+  await click('done'); await home(); await p.reload();
+  await click('settings-button'); assert.equal(await p.locator('[name=duration]').inputValue(),'15');
+  await p.goBack(); await home();
+  console.log('PASS empty history, settings validation, persistence and browser Back');
+
+  await p.clock.install();
+  for (const target of [3,5,4]) {
+    await click('start'); await p.waitForSelector('#expression:not(:empty)');
+    if (target === 3) {
+      for (const [width,height] of [[375,667],[375,812],[390,844],[393,852],[402,874],[430,932],[440,956],[1280,800]]) {
+        await resize(width,height);
+        await until(([width,height])=>{
+          const pad=document.querySelector('#keypad').getBoundingClientRect();
+          return Math.abs(innerWidth-width)<=1 && Math.abs(innerHeight-height)<=1 &&
+            pad.left>=-1 && pad.right<=innerWidth+1 && pad.bottom <= innerHeight+1 &&
+            [...document.querySelectorAll('#keypad button')].every(k=>k.offsetHeight>=44 && k.offsetWidth>=44);
+        },[width,height]).catch(async error=>{
+          console.error('Viewport',width,height,await p.evaluate(()=>({
+            viewport:[innerWidth,innerHeight], width:document.documentElement.scrollWidth,
+            keypad:document.querySelector('#keypad').getBoundingClientRect().toJSON(),
+            key:document.querySelector('#keypad button').getBoundingClientRect().toJSON()
+          })));
+          throw error;
+        });
+      }
+      await resize(390,844);
+      const zero = await p.locator('[data-key="0"]').boundingBox();
+      await p.touchscreen.tap((zero.x+zero.width/2)*scale,(zero.y+zero.height/2)*scale);
+      assert.equal(await text('answer'),'0');
+      await p.keyboard.press('Backspace'); assert.equal(await text('answer'),'');
+      await snap('game');
     }
+    for (let i=0;i<target;i++) {
+      await p.clock.fastForward(350 + i*80);
+      await answer(); assert.equal(await text('score'),String(i+1));
+    }
+    await p.clock.fastForward(16000);
+    await p.waitForSelector('#again');
+    assert.equal(await text('sheet-title'),'Score ' + target);
+    assert.match(await text('sheet-body'),/Unfinished/);
+    if (target === 5) await snap('results');
+    await click('close-result'); await home();
   }
-  assert.ok(port, 'Chrome did not start: ' + log);
-  const targets = () =>
-    fetch('http://127.0.0.1:' + port + '/json/list').then((response) => response.json());
-  const initial = (await targets()).find((t) => t.type === 'page');
-  const attach = async (target) => {
-    socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((ok, fail) => {
-      socket.onopen = ok;
-      socket.onerror = fail;
-    });
-  };
-  await attach(initial);
-  const pending = new Map();
-  let sequence = 0;
-  socket.onmessage = ({ data }) => {
-    const m = JSON.parse(data);
-    if (m.id) {
-      const p = pending.get(m.id);
-      if (!p) return;
-      pending.delete(m.id);
-      clearTimeout(p.timeout);
-      if (m.error) p.reject(Error(m.error.message));
-      else p.resolve(m.result);
-    } else if (m.method === 'Runtime.exceptionThrown')
-      failures.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
-  };
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = ++sequence,
-        timeout = setTimeout(() => {
-          pending.delete(id);
-          reject(Error('Browser timeout: ' + method));
-        }, 20000);
-      pending.set(id, { resolve, reject, timeout });
-      socket.send(JSON.stringify({ id, method, params }));
-    });
-  const evaluate = async (expression) => {
-    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (r.exceptionDetails)
-      throw Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
-    return r.result.value;
-  };
-  const wait = async (expression, ms = 12000) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      if (await evaluate(expression)) return;
-      await pause(70);
-    }
-    throw Error('Timed out: ' + expression);
-  };
-  const click = (selector) => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
-  const route = async (hash, selector) => {
-    await evaluate('location.hash=' + JSON.stringify(hash));
-    await wait('!!document.querySelector(' + JSON.stringify(selector) + ')');
-  };
-  const key = async (k, code = k) => {
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code });
-  };
-  const open = async () => {
-    await send('Page.navigate', { url });
-    await wait('!!document.querySelector("[data-start=normal]")');
-  };
-  const layout = async (w, h) => {
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: w,
-      height: h,
-      deviceScaleFactor: 1,
-      mobile: w < 600,
-    });
-  };
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Network.enable');
-  await open();
-  assert.ok(await evaluate('document.querySelector("[data-start=adaptive]").disabled'));
-  assert.ok(await evaluate('document.body.innerText.includes("Nog geen sessies")'));
-  assert.equal(await evaluate('JSON.parse(JSON.stringify(document.documentElement.lang))'), 'nl');
-  await wait('!!navigator.serviceWorker.controller');
-  assert.equal(await evaluate('navigator.serviceWorker.ready.then(r=>r.scope)'), url);
-  console.log('PASS clean installation, locked training, cached subdirectory');
-  console.log(
-    'PASS ' + (await evaluate("import('./tests/storage.browser.js').then(m=>m.verifyStorage())")),
-  );
-  for (const [w, h] of [
-    [375, 667],
-    [390, 844],
-    [430, 932],
-    [1366, 768],
-    [1920, 1080],
-  ]) {
-    await layout(w, h);
-    assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'), 'Home overflow ' + w);
-    if (w === 1366 && process.env.REKENFLOW_SCREENSHOT) {
-      const shot = await send('Page.captureScreenshot', { format: 'png' });
-      await writeFile(process.env.REKENFLOW_SCREENSHOT, Buffer.from(shot.data, 'base64'));
-    }
-    await click('[data-start=normal]');
-    await wait('!!document.querySelector(".keypad")');
-    assert.ok(
-      await evaluate(
-        'document.querySelector(".keypad").getBoundingClientRect().bottom<=innerHeight+1 && document.documentElement.scrollHeight<=innerHeight+1',
-      ),
-      'Keypad overflow ' + w,
-    );
-    assert.ok(
-      await evaluate(
-        '[...document.querySelectorAll(".keypad button")].every(b=>b.getBoundingClientRect().height>=44)',
-      ),
-    );
-    await click('#exit');
-    await click('dialog button[value=ok]');
-    await wait('!!document.querySelector("[data-start=normal]")');
-    await route('statistieken', '#stats-content');
-    await click('[data-tab="3"]');
-    assert.ok(
-      await evaluate(
-        'document.documentElement.scrollWidth<=innerWidth && document.querySelectorAll(".heat button").length<=64',
-      ),
-    );
-    await route('instellingen', '#settings-form');
-    assert.ok(await evaluate('document.documentElement.scrollWidth<=innerWidth'));
-    await route('overzicht', '[data-start=normal]');
-    console.log('PASS responsive home, game, settings and heatmap ' + w + ' x ' + h);
-  }
-  await layout(390, 844);
-  await route('instellingen', '#settings-form');
-  // A short deterministic fixture exercises error correction and indexed history.
-  const duration = 4;
-  await evaluate(
-    `(()=>{const f=document.querySelector('#settings-form');for(const k of ['sub','mul','div'])f.elements[k].checked=false;
-    for(const key of ['adda0','adda1'])f.elements[key].value=100;for(const key of ['addb0','addb1'])f.elements[key].value=28;
-    f.elements.duration.value=` +
-      duration +
-      `;f.elements.theme.value='dark';f.requestSubmit();})()`,
-  );
-  await wait('document.documentElement.dataset.theme==="dark"');
-  await route('overzicht', '[data-start=normal]');
-  await click('[data-start=normal]');
-  await key('1', 'Digit1');
-  await key('3', 'Digit3');
-  await key('9', 'Digit9');
-  assert.equal(await evaluate('document.querySelector("#feedback").textContent'), 'Corrigeer je antwoord');
-  await key('Backspace');
-  await key('Delete');
-  await key('1', 'Numpad1');
-  await key('2', 'Numpad2');
-  await key('8', 'Numpad8');
-  await click('[data-key="1"]');
-  await click('[data-key="2"]');
-  await click('[data-key="8"]');
-  assert.equal(await evaluate('document.querySelector("#score").textContent'), '2');
-  await send('Page.reload');
-  await wait('document.querySelector("#score")?.textContent==="2"');
-  await wait('!!document.querySelector(".result-hero")', duration * 1000 + 6000);
-  let stored = await evaluate("import('./js/storage/database.js').then(m=>m.exportData())");
-  assert.equal(stored.sessions.length, 1);
-  assert.equal(stored.sessions[0].score, 2);
-  assert.equal(stored.sessions[0].incorrectAttempts, 1);
-  assert.equal(stored.attempts.length, 3);
-  assert.equal(stored.attempts.at(-1).completed, false);
-  console.log('PASS keyboard, touch buttons, interruption recovery, deadline, atomic session, results');
-  await click('[data-start=adaptive]');
-  await wait('document.querySelector("#problem")?.textContent==="100 + 28"');
-  await key('1');
-  await key('2');
-  await key('8');
-  await wait('!!document.querySelector(".result-hero")', duration * 1000 + 6000);
-  stored = await evaluate("import('./js/storage/database.js').then(m=>m.exportData())");
-  assert.equal(stored.sessions.length, 2);
-  assert.equal(stored.sessions.find((s) => s.mode === 'adaptive').score, 1);
-  await route('statistieken', '#stats-content');
-  assert.ok(await evaluate('document.querySelectorAll(".series circle").length===2'));
-  await click('[data-tab="1"]');
-  await click('[data-question]');
-  await wait('document.querySelectorAll(".detail-history tbody tr").length===5');
-  await click('dialog button');
-  await click('[data-tab="2"]');
-  assert.equal(await evaluate('document.querySelectorAll(".op-grid article").length'), 4);
-  await click('[data-tab="3"]');
-  await click('.heat button');
-  await wait('document.querySelector("dialog").open');
-  await click('dialog button');
-  console.log('PASS adaptive replay, combined history, statistics and heatmap selection');
-  await send('Network.emulateNetworkConditions', {
-    offline: true,
-    latency: 0,
-    downloadThroughput: 0,
-    uploadThroughput: 0,
+  console.log('PASS all seven iPhone viewports and desktop layout, touch keypad, keyboard, timed games and results');
+  await click('practice'); await answer(); await p.keyboard.press('Escape');
+  await click('cancel-confirm'); await end();
+  assert.match(await text('sheet-body'),/Exited early/);
+  await p.locator('#attempt-sort').selectOption('slow');
+  await click('again'); await answer(); await end(); await click('close-result'); await home();
+  await snap('home');
+  await p.locator('#history-sort').selectOption('Highest Score');
+  assert.match(await p.locator('.history-row').first().innerText(),/Score: 5/);
+  await p.locator('#history-tabs [data-tab=practice]').click();
+  assert.equal(await p.locator('.history-row').count(),2);
+  await p.locator('.history-row').first().click();
+  assert.match(await text('sheet-body'),/Practice/);
+  await click('done'); await home();
+  await click('records-button');
+  assert.equal(await p.locator('#records strong').first().innerText(),'5');
+  await snap('statistics');
+  await p.locator('#stats-tabs [data-tab=practice]').click();
+  assert.equal(await p.locator('#records strong').first().innerText(),'—');
+  await click('done'); await home();
+  console.log('PASS practice, early exit, replay, history filters and score statistics');
+
+  // Deny every origin request. Windows WebKit's offline emulation can abort
+  // navigation before the service worker receives it, so use the dead origin there.
+  originAvailable = false;
+  if (engine !== 'webkit') await ctx.setOffline(true);
+  await p.reload();
+  await until(()=>!document.getElementById('practice').disabled);
+  assert.equal(await p.locator('.history-row').count(),5);
+  await click('practice'); await answer(); await end(); await click('done'); await home();
+  await click('start'); await answer(); await end(); await click('done'); await home();
+  await click('settings-button'); await click('reset-settings'); await click('accept-confirm');
+  assert.equal(await p.locator('[name=duration]').inputValue(),'120');
+  await click('done'); await home(); await p.reload();
+  await until(()=>document.querySelectorAll('.history-row').length===7);
+  await p.evaluate(async()=>{
+    const {summaries,attemptsFor,saveGame} = await import('./js/database.js');
+    const [g] = await summaries();
+    const record = {...g,attempts:await attemptsFor(g.id)};
+    await Promise.all([saveGame(record),saveGame(record)]);
+    if ((await summaries()).length !== 7 || (await attemptsFor(g.id)).length !== record.attempts.length)
+      throw new Error('Retrying save duplicated a game or attempt.');
   });
-  await open();
-  assert.ok(await evaluate('!document.querySelector("[data-start=adaptive]").disabled'));
-  assert.equal(await evaluate('document.documentElement.dataset.theme'), 'dark');
-  await click('[data-start=adaptive]');
-  await wait('!!document.querySelector("#problem")');
-  await key('1');
-  await key('2');
-  await key('8');
-  assert.equal(await evaluate('document.querySelector("#score").textContent'), '1');
-  await click('#exit');
-  await click('dialog button[value=ok]');
-  await wait('!!document.querySelector("[data-start=normal]")');
-  console.log('PASS offline navigation, offline training, saved settings and history');
-  await send('Network.emulateNetworkConditions', {
-    offline: false,
-    latency: 0,
-    downloadThroughput: -1,
-    uploadThroughput: -1,
-  });
-  const manifest = await send('Page.getAppManifest');
-  assert.deepEqual(manifest.errors, []);
-  assert.equal(JSON.parse(manifest.data).display, 'standalone');
-  const install = await send('Page.getInstallabilityErrors');
-  assert.deepEqual(install.installabilityErrors, []);
-  await evaluate(
-    "import('./js/storage/database.js').then(async db=>{const s=(await db.overview()).settings;s.duration=120;await db.saveSettings(s);})",
-  );
-  await open();
-  await click('[data-start=normal]');
-  testRelease = true;
-  await evaluate('navigator.serviceWorker.ready.then(r=>r.update()).then(()=>true)');
-  await wait('navigator.serviceWorker.ready.then(r=>!!r.waiting)');
-  await key('1');
-  await key('2');
-  await key('8');
-  assert.equal(await evaluate('document.querySelector("#score").textContent'), '1');
-  await click('#exit');
-  await click('dialog button[value=ok]');
-  await wait('!!document.querySelector("[data-start=normal]")');
-  // Closing the client releases it even when the browser's back/forward cache is enabled.
-  const observer = await send('Target.createTarget', { url: new URL('/observer', url).href });
-  const receiver = socket.onmessage;
-  socket.close();
-  await attach((await targets()).find((target) => target.id === observer.targetId));
-  socket.onmessage = receiver;
-  await send('Target.closeTarget', { targetId: initial.id });
-  await send('Runtime.enable');
-  await wait("caches.keys().then(keys=>keys.length===1 && keys[0].includes('release-test-'))");
-  await open();
-  assert.equal(
-    await evaluate(
-      "import('./js/storage/database.js').then(async db=>(await db.overview()).sessions.length)",
-    ),
-    2,
-  );
-  console.log('PASS installability, deferred update during play and preserved IndexedDB');
-  if (process.env.REKENFLOW_FULL_RUN === '1') {
-    await send('Network.emulateNetworkConditions', {
-      offline: false,
-      latency: 0,
-      downloadThroughput: -1,
-      uploadThroughput: -1,
-    });
-    await evaluate(
-      "Promise.all([import('./js/storage/database.js'),import('./js/core/config.js')]).then(async ([db,c])=>{await db.clearHistory();await db.saveSettings(c.defaults());})",
-    );
-    await open();
-    await click('[data-start=normal]');
-    await wait('document.querySelector("#time")?.textContent==="02:00"');
-    const answerCurrent = async () => {
-      const expression = await evaluate('document.querySelector("#problem").textContent');
-      const [a, op, b] = expression.split(' '),
-        n = Number(a),
-        m = Number(b);
-      for (const digit of String({ '+': n + m, '−': n - m, '×': n * m, '÷': n / m }[op])) await key(digit);
-      return expression;
-    };
-    for (let i = 0; i < 12; i++) await answerCurrent();
-    await wait('!!document.querySelector(".result-hero")', 125000);
-    const pool = await evaluate(
-      "Promise.all([import('./js/storage/database.js'),import('./js/core/statistics.js'),import('./js/core/config.js')]).then(async ([db,s,c])=>{const v=await db.overview();return s.selection(v.stats,v.settings).map(c.formula);})",
-    );
-    assert.ok(pool.length >= 2);
-    console.log('PASS default 120-second normal session, 12 correct completions and unfinished priority');
-    await click('[data-start=adaptive]');
-    const seen = [];
-    for (let i = 0; i < pool.length * 2; i++) seen.push(await answerCurrent());
-    for (const tour of [seen.slice(0, pool.length), seen.slice(pool.length)])
-      assert.deepEqual([...tour].sort(), [...pool].sort());
-    await wait('!!document.querySelector(".result-hero")', 125000);
-    assert.equal(
-      await evaluate(
-        "import('./js/storage/database.js').then(async db=>(await db.overview()).sessions.length)",
-      ),
-      2,
-    );
-    console.log(
-      'PASS default 120-second adaptive session, two complete frozen tours and persisted results',
-    );
-  }
-  assert.deepEqual(failures, []);
-  console.log('PASS no uncaught browser errors');
+  await click('stats-button'); await p.locator('#stats-duration').selectOption('15');
+  assert.equal(await p.locator('#records strong').first().innerText(),'5');
+  await click('done'); await home();
+  await p.emulateMedia({colorScheme:'light'});
+  assert.equal(await p.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 255, 255)');
+  console.log('PASS offline reload, both modes, saves, statistics, settings reset and light theme');
+
+  originAvailable = true;
+  if (engine !== 'webkit') await ctx.setOffline(false);
+  release = 2;
+  await p.evaluate(async()=>{ const r=await navigator.serviceWorker.ready; await r.update(); });
+  await until(async()=>Boolean((await navigator.serviceWorker.ready).waiting));
+  await p.close(); p = await ctx.newPage(); await p.goto(url);
+  await until(()=>document.querySelectorAll('.history-row').length===7);
+  await until(async()=>(await caches.keys()).some(key=>key.endsWith(':test-update')));
+  await p.locator('.history-row').first().click(); await p.waitForSelector('#sheet[open] .attempt');
+  assert.match(await text('sheet-body'),/Unfinished/);
+  await p.goto(origin + '/'); await until(()=>!document.getElementById('start').disabled);
+  assert.match(await text('history-list'),/No games yet/);
+  await until(()=>Boolean(navigator.serviceWorker.controller));
+  assert.deepEqual(errors,[]);
+  console.log('PASS cache upgrade preserves history and attempts, root and Pages subpath launches, no page errors');
 } finally {
-  socket?.close();
-  child.kill();
-  if (child.exitCode === null) await Promise.race([once(child, 'exit'), pause(2000)]);
-  server.closeAllConnections();
-  server.close();
-  if (resolve(profile).startsWith(resolve(tmpdir()) + sep + 'rekenflow-test-'))
-    await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 });
+  await browser?.close();
+  await new Promise(resolve=>server.close(resolve));
 }
+

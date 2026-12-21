@@ -1,27 +1,70 @@
 <!doctype html>
-<html lang="nl">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#173e31" />
-    <meta
-      name="description"
-      content="Train je hoofdrekenen met korte rekensessies en gerichte oefeningen op je eigen tempo."
-    />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <title>RekenFlow · Hoofdrekenen</title>
-    <link rel="icon" href="./assets/icons/icon-192.png" />
-    <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
-    <link rel="manifest" href="./manifest.webmanifest" />
-    <link rel="stylesheet" href="./css/styles.css" />
-  </head>
-  <body>
-    <a class="skip" href="#main">Naar inhoud</a>
-    <div id="app"><p class="boot">RekenFlow wordt geopend…</p></div>
-    <div id="notice" role="status" aria-live="polite"></div>
-    <dialog id="dialog"></dialog>
-    <noscript>Schakel JavaScript in om RekenFlow te gebruiken.</noscript>
-    <script type="module" src="./js/app.js"></script>
-  </body>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>RekenFlow</title>
+  <link rel="icon" href="./assets/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <main id="home" class="home">
+    <header class="home-header">
+      <button id="settings-button" class="icon-button" aria-label="Settings"><svg><use href="#gear"/></svg></button>
+      <h1>RekenFlow</h1>
+      <button id="records-button" class="icon-button" aria-label="Personal records"><svg><use href="#trophy"/></svg></button>
+    </header>
+    <div class="actions">
+      <button id="start" class="primary" disabled>Start Game</button>
+      <button id="practice" class="primary purple" disabled>Practice<small id="pool-count">Loading…</small></button>
+    </div>
+    <section aria-labelledby="history-title">
+      <div class="section-row"><h2 id="history-title">Previous Games</h2>
+        <label class="select-link"><select id="history-sort" aria-label="Sort previous games"><option>Recent</option><option>Highest Score</option></select></label>
+      </div>
+      <div id="history-tabs" class="segments" role="group" aria-label="Filter game history"></div>
+      <div id="history-list"></div>
+    </section>
+    <button id="stats-button" class="floating primary"><svg><use href="#chart"/></svg>Statistics</button>
+  </main>
+  <main id="game" class="game" hidden aria-label="Active game">
+    <header class="game-header"><h1>RekenFlow</h1>
+      <div class="game-status"><button class="icon-button close" id="exit-game" aria-label="End game"><svg><use href="#cross"/></svg></button>
+        <div class="timer" aria-label="Time remaining" id="time">02:00</div><div>Score <strong id="score">0</strong></div>
+      </div>
+      <div class="track"><div id="progress"></div></div>
+    </header>
+    <section class="question" aria-label="Current problem">
+      <div id="expression" aria-live="polite" aria-atomic="true"></div>
+      <div class="answer-box" aria-label="Current answer"><span id="answer"></span><i aria-hidden="true"></i></div>
+    </section>
+    <div class="keypad" id="keypad" role="group" aria-label="Number pad"></div>
+  </main>
+  <dialog id="sheet" class="sheet" aria-labelledby="sheet-title">
+    <div class="handle" aria-hidden="true"></div>
+    <div id="sheet-bar" class="sheet-bar"></div>
+    <div id="sheet-body" class="sheet-body"></div>
+    <div id="sheet-footer"></div>
+  </dialog>
+  <dialog id="confirm" class="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-copy">
+    <h2 id="confirm-title"></h2><p id="confirm-copy"></p>
+    <button id="cancel-confirm"></button><button id="accept-confirm" class="destructive"></button>
+  </dialog>
+  <div id="notice" role="alert" hidden></div>
+  <svg class="definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="gear" viewBox="0 0 24 24"><path d="m9.6 3 .6-1h3.6l.7 2.5 2 .9 2.4-.8 1.8 3.1-1.8 1.8.2 2.4 1.8 1.8-1.7 3.2-2.5-.6-2 1.2-.5 2.5h-3.7l-.7-2.4-2.1-.9-2.4.7-1.8-3.1 1.8-1.9-.1-2.3-1.9-1.9 1.8-3.1 2.5.7 1.9-1.1z"/><circle cx="12" cy="11.6" r="3.3"/></symbol>
+    <symbol id="trophy" viewBox="0 0 24 24"><path d="M7 3h10v5c0 4-2 7-5 7s-5-3-5-7V3Zm0 2H3v2c0 3 2 5 5 5m9-7h4v2c0 3-2 5-5 5m-4 3v4m-4 2 1-2h6l1 2z"/></symbol>
+    <symbol id="chart" viewBox="0 0 24 24"><path d="M2 13h4v9H2zm8-6h4v15h-4zm8-5h4v20h-4z"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="m7 7 10 10m0-10L7 17"/></symbol>
+    <symbol id="backspace" viewBox="0 0 24 24"><path d="m2 12 7-8h12v16H9zm9-3 6 6m0-6-6 6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m6 3 15 9-15 9z" fill="currentColor"/></symbol>
+  </svg>
+  <script type="module" src="./js/app.js"></script>
+</body>
 </html>
