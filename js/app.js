@@ -250,7 +250,6 @@ function tick() {
   const sec = Math.ceil(remaining / 1000);
   const value = [Math.floor(sec / 60),sec % 60].map(v => String(v).padStart(2,'0')).join(':');
   if ($('time').textContent !== value) $('time').textContent = value;
-  $('progress').style.transform = 'scaleX(' + remaining / active.limit + ')';
   frame = requestAnimationFrame(tick);
 }
 async function persist(record) {

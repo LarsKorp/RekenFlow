@@ -20,7 +20,7 @@ const server = createServer(async (req,res) => {
   }
   try {
     let data = await readFile(new URL(path,root));
-    if (path === 'sw.js' && release === 2) data = data.toString().replace("prefix + 'v1'", "prefix + 'test-update'");
+    if (path === 'sw.js' && release === 2) data = data.toString().replace(/prefix \+ 'v\d+'/, "prefix + 'test-update'");
     res.writeHead(200,{'Content-Type':types[path.split('.').pop()],'Cache-Control':'no-store'}).end(data);
   } catch { res.writeHead(404).end(); }
 });

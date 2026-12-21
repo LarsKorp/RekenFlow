@@ -1,5 +1,5 @@
 const prefix = 'rekenflow:' + self.registration.scope + ':';
-const name = prefix + 'v1';
+const name = prefix + 'v2';
 const files = ['./','./index.html','./css/app.css','./js/app.js','./js/views.js','./js/settings.js',
   './js/statistics.js','./js/game.js','./js/practice.js','./js/arithmetic.js','./js/database.js',
   './manifest.webmanifest','./assets/icons/icon.svg','./assets/icons/apple-touch-icon.png',
